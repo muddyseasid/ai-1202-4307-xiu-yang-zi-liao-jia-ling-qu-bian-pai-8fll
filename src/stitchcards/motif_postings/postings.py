@@ -106,6 +106,21 @@ def rank_fuse(channels, cap):
             for name, evidence in ledger.items()}
 
 
+def trim_candidates(ordered, budget, protected):
+    if len(ordered) <= budget:
+        return ordered
+    kept = [name for name in ordered if name in protected][:budget]
+    chosen = set(kept)
+    for name in ordered:
+        if len(kept) >= budget:
+            break
+        if name not in chosen:
+            chosen.add(name)
+            kept.append(name)
+    position = {name: index for index, name in enumerate(ordered)}
+    return sorted(kept, key=position.__getitem__)
+
+
 from collections import defaultdict
 
 

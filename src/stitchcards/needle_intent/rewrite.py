@@ -33,34 +33,54 @@ def literal_matches(query, aliases, locale, at):
                 yield candidate
 
 
-def select_matches(options):
+SENSE_BUDGET = 3
+
+
+def select_groups(groups):
     from bisect import bisect_right
-    windows = sorted(options,key=lambda part:(part[1],part[0],part[2],part[3]))
+    windows = sorted(((start, finish, max(rank for _, rank in senses))
+                      for (start, finish), senses in groups.items()),
+                     key=lambda part: (part[1], part[0], part[2]))
     ends = [part[1] for part in windows]
     optimum = [(0, ())]
     for index, current in enumerate(windows):
-        begin, finish, _, importance = current
-        best_weight, chosen = optimum[bisect_right(ends,begin,0,index)]
-        trial = (best_weight + finish-begin + importance, chosen+(current,))
+        begin, finish, importance = current
+        best_weight, chosen = optimum[bisect_right(ends, begin, 0, index)]
+        trial = (best_weight + finish - begin + importance, chosen + ((begin, finish),))
         existing = optimum[-1]
-        optimum.append(min((trial,existing),key=lambda item:(-item[0],len(item[1]),item[1])))
+        optimum.append(min((trial, existing), key=lambda item: (-item[0], len(item[1]), item[1])))
     return optimum[-1][1]
 
 
-def expand(raw, aliases, locale, at):
+def pick_senses(senses, support, budget=SENSE_BUDGET):
+    ordered = sorted(senses, key=lambda item: (-item[1], item[0]))
+    if support is not None:
+        backed = [sense for sense in ordered if support(sense[0])]
+        if len(backed) == 1:
+            return tuple(backed)
+        if backed:
+            ordered = backed
+    return tuple(ordered[:budget])
+
+
+def expand(raw, aliases, locale, at, support=None):
     query, positions = normalize_with_offsets(raw)
     negative = [item.span() for item in re.finditer(r'(?<!\S)(?:[-!]|排除:)[^；;,，、\s]+', query)]
-    allowed = (item for item in literal_matches(query, aliases, locale, at)
-               if not any(item[0]<end and start<item[1] for start,end in negative))
-    selected = select_matches(tuple(allowed))
+    allowed = [item for item in literal_matches(query, aliases, locale, at)
+               if not any(item[0] < end and start < item[1] for start, end in negative)]
+    groups = {}
+    for start, finish, target, rank in allowed:
+        groups.setdefault((start, finish), []).append((target, rank))
     replacements, chunks = [], []
     cursor = 0
-    for start, finish, target, priority in selected:
+    for start, finish in select_groups(groups):
+        picked = pick_senses(groups[(start, finish)], support)
         left, right = positions[start][0], positions[finish - 1][1]
         if replacements and left < replacements[-1].stop:
             continue
-        chunks.extend((raw[cursor:left], ' ', target, ' '))
-        replacements.append(Span(left, right, raw[left:right], target, priority))
+        text = ' '.join(dict.fromkeys(piece for target, _ in picked for piece in target.split()))
+        chunks.extend((raw[cursor:left], ' ', text, ' '))
+        replacements.extend(Span(left, right, raw[left:right], target, rank) for target, rank in picked)
         cursor = right
     chunks.append(raw[cursor:])
     changed = ' '.join(''.join(chunks).split())

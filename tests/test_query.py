@@ -2,13 +2,14 @@ from stitchcards.packet_editions.contracts import Edition, alias_entries
 from stitchcards.needle_intent.contracts import normalize_with_offsets
 from stitchcards.needle_intent.service import prepare
 from stitchcards.primitives import RequestFrame, Problem
-from tests import Workspace
+from tests import Workspace, make_book
 
 
 class TestQuery(Workspace):
-    def terms(self, raw, aliases, context=None, **extra):
+    def terms(self, raw, aliases, context=None, rows=None, **extra):
         frame = RequestFrame.read({'request':'query-1','query':raw,'at':self.at,**extra},self.reader)
-        return prepare(frame,Edition(number=4,stamp='valid',aliases=alias_entries(aliases)),context)
+        catalog = Edition(number=4,stamp='valid',aliases=alias_entries(aliases),rows=rows or {})
+        return prepare(frame,catalog,context)
 
     def test_original_offsets_survive_unicode_expansion(self):
         # TRAP-45: compatibility forms and combining marks alter normalized length.
@@ -59,3 +60,65 @@ class TestQuery(Workspace):
         self.assertNotIn('级别',routed.positive)
         with self.assertRaisesRegex(Problem,'CONFLICTING_INLINE'):
             self.terms(query,self.case['aliases'],facts={'level':'another-value'})
+
+    def test_senses_expand_up_to_budget_when_catalog_is_empty(self):
+        # 同一俗称全展开会占满候选预算：无样册支撑信息时按优先级收在释义预算内。
+        targets = ('绣样 金针','绣样 银针','绣样 铜针','绣样 铁针','绣样 锡针')
+        aliases = [{'term':'针盒','target':target,'priority':rank} for rank,target in enumerate(targets,1)]
+        result = self.terms('看 针盒',aliases)
+        self.assertEqual(len(result.rewrites),3)
+        self.assertIn('锡针',result.positive)
+        self.assertIn('铁针',result.positive)
+        self.assertIn('铜针',result.positive)
+        self.assertNotIn('银针',result.positive)
+        self.assertNotIn('金针',result.positive)
+
+    def sense_catalog(self):
+        aliases = [{'term':'针盒','target':'绣样 盘金','priority':5},
+                   {'term':'针盒','target':'绣样 平针','priority':9}]
+        rows = {
+            'book-pan': make_book('book-pan',label='盘金样册',tags=['盘金','绣样'],families=['metal-thread']),
+            'book-ping': make_book('book-ping',label='平针样册',tags=['平针','绣样'],families=['flat-stitch']),
+        }
+        return aliases, rows
+
+    def test_conditions_pin_the_single_supported_sense(self):
+        # 难度、针法和材料包条件只支持一种释义时，就用这个释义召回。
+        aliases, rows = self.sense_catalog()
+        facts = {'level':1,'families':['metal-thread'],'include_kit':False}
+        result = self.terms('看 针盒',aliases,rows=rows,facts=facts)
+        self.assertEqual(set(result.positive),{'绣样','盘金'})
+        other = self.terms('看 针盒',aliases,rows=rows,
+                           facts={'level':1,'families':['flat-stitch'],'include_kit':False})
+        self.assertEqual(set(other.positive),{'绣样','平针'})
+        both = self.terms('看 针盒',aliases,rows=rows,
+                          facts={'level':1,'families':['metal-thread','flat-stitch'],'include_kit':False})
+        self.assertIn('盘金',both.positive)
+        self.assertIn('平针',both.positive)
+
+    def test_kit_condition_counts_toward_sense_support(self):
+        aliases, rows = self.sense_catalog()
+        rows['book-ping']['fields']['kit'] = True
+        facts = {'level':1,'families':['metal-thread','flat-stitch'],'include_kit':False}
+        result = self.terms('看 针盒',aliases,rows=rows,facts=facts)
+        self.assertEqual(set(result.positive),{'绣样','盘金'})
+        with_kit = self.terms('看 针盒',aliases,rows=rows,facts={**facts,'include_kit':True})
+        self.assertIn('平针',with_kit.positive)
+        self.assertIn('盘金',with_kit.positive)
+
+    def test_sense_support_follows_the_current_catalog(self):
+        # 样册停发后旧召回依据失效：释义支撑按当前目录重算。
+        aliases, rows = self.sense_catalog()
+        facts = {'level':1,'families':['metal-thread','flat-stitch'],'include_kit':False}
+        pan_only = self.terms('看 针盒',aliases,rows={'book-pan':rows['book-pan']},facts=facts)
+        self.assertEqual(set(pan_only.positive),{'绣样','盘金'})
+        ping_only = self.terms('看 针盒',aliases,rows={'book-ping':rows['book-ping']},facts=facts)
+        self.assertEqual(set(ping_only.positive),{'绣样','平针'})
+
+    def test_unsupported_senses_fall_back_to_priority_budget(self):
+        aliases, _ = self.sense_catalog()
+        rows = {'paper-cuts': make_book('paper-cuts',label='剪纸样册',tags=['剪纸'],families=['outline'])}
+        result = self.terms('看 针盒',aliases,rows=rows,
+                            facts={'level':1,'families':['outline'],'include_kit':False})
+        self.assertIn('盘金',result.positive)
+        self.assertIn('平针',result.positive)

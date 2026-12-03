@@ -15,7 +15,11 @@ def public_entry(chosen, rank):
 def compile_result(frame, query, retrieved, decided):
     classifications = defaultdict(int)
     whitelist = []
-    for candidate in decided.allowed:
+    allowed = decided.allowed
+    if len(allowed) > frame.size:
+        covered = [chosen for chosen in allowed if query.covered(chosen.hit.overlap)]
+        allowed = (*covered, *(chosen for chosen in allowed if not query.covered(chosen.hit.overlap)))
+    for candidate in allowed:
         if len(whitelist) >= frame.size:
             break
         whitelist.append(public_entry(candidate,1+len(whitelist)))

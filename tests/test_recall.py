@@ -6,16 +6,20 @@ from stitchcards.motif_postings.postings import rank_fuse
 from stitchcards.motif_postings.service import retrieve
 from stitchcards.packet_claims.contracts import LiveView, Signal
 from stitchcards.primitives import Problem, RequestFrame
-from tests import Workspace
+from tests import Workspace, make_book
 
 
 class TestRecall(Workspace):
-    def search(self, *, state=None, at=None, query=None):
+    def search(self, *, state=None, at=None, query=None, limit=None, facts=None):
         with self.desk.store.transaction() as tx:
             current = head(tx)
         request = {**self.case['normal'],'at':self.at if at is None else at}
         if query is not None:
             request['query'] = query
+        if limit is not None:
+            request['limit'] = limit
+        if facts is not None:
+            request['facts'] = facts
         frame = RequestFrame.read(request,self.reader)
         terms = prepare(frame,current)
         health = LiveView(current.number,1,state or {})
@@ -67,3 +71,22 @@ class TestRecall(Workspace):
         terms=replace(prepare(frame,catalog),stamp='outdated')
         with self.assertRaisesRegex(Problem,'RETRIEVAL_VERSION_CHANGED'):
             retrieve(terms,catalog,frame,LiveView(catalog.number,0,{}))
+
+    def test_budget_trim_protects_full_coverage_candidates(self):
+        # 候选预算截断时，完整对上简称的样册不能被只对上几个字的样册挤出去。
+        rows = [make_book(f'part-{index:02d}',label=f'绣样速览{index:02d}',tags=['绣样'],
+                          families=['outline'],body='绣样') for index in range(17)]
+        padding = '垫'*400
+        for index in range(2):
+            rows.append(make_book(f'zz-full-{index}',label=f'绣样图案珍藏全册详录汇编典藏修订版{index}号',
+                                  tags=['绣样','图案'],families=['outline'],body='绣样 图案 '+padding))
+        self.install_books(rows)
+        facts = {'level':1,'bundles':1,'include_kit':False,'families':['outline'],'min_left':0}
+        result = self.search(query='看 绣样 图案',limit=4,facts=facts)
+        keys = {hit.row['key'] for hit in result.hits}
+        self.assertEqual(len(result.hits),16)
+        self.assertIn('zz-full-0',keys)
+        self.assertIn('zz-full-1',keys)
+        dropped = {row['key'] for row in rows}-keys
+        self.assertEqual(len(dropped),3)
+        self.assertTrue(all(name.startswith('part-') for name in dropped))

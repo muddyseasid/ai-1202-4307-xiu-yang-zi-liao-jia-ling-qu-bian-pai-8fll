@@ -9,7 +9,7 @@ from stitchcards.desk import Desk, principal
 from stitchcards.domain import ROUTE, replay
 from stitchcards.http_api import dispatch
 from stitchcards.primitives import Problem
-from tests import Workspace
+from tests import Workspace, make_book
 
 
 class TestReceipt(Workspace):
@@ -122,3 +122,41 @@ class TestReceipt(Workspace):
         self.assertEqual(summary['recent_receipts'],1)
         self.assertEqual(summary['by_edition'],{'1':1})
         self.assertTrue(summary['packet_shelf']['packet_placements'])
+
+    def test_full_match_claimable_book_is_not_pushed_off_first_screen(self):
+        # 首屏只列可领样册；截断时完整对上简称的可领样册优先于只对上几个字的。
+        rows = [
+            make_book('full-match',label='绣样图案全册',tags=['绣样','图案'],families=['outline'],freshness=0),
+            make_book('partial-one',label='绣样残页一',tags=['绣样'],families=['outline'],freshness=90),
+            make_book('partial-two',label='绣样残页二',tags=['绣样'],families=['outline'],freshness=80),
+        ]
+        self.install_books(rows)
+        result = self.desk.lookup({'query':'看 绣样 图案','request':'full-match-first','at':self.at,'limit':2,
+                                   'facts':{'level':1,'bundles':1,'include_kit':False,'families':['outline'],'min_left':0}},
+                                  self.reader)
+        keys = [row['key'] for row in result['rows']]
+        self.assertEqual(keys[0],'full-match')
+        self.assertEqual(len(keys),2)
+        self.assertEqual(result['metrics']['eligible'],3)
+        self.assertTrue(all(row['reason']=='TECHNIQUE_IN_STOCK' for row in result['rows']))
+
+    def test_withdrawal_invalidates_old_recall_basis(self):
+        # 样册停发后旧召回依据失效，首屏只反映仍有可领样册支撑的释义。
+        aliases = [{'term':'针盒','target':'绣样 盘金','priority':5},
+                   {'term':'针盒','target':'绣样 平针','priority':9}]
+        rows = [
+            make_book('book-pan',label='盘金样册',tags=['盘金','绣样'],families=['metal-thread']),
+            make_book('book-ping',label='平针样册',tags=['平针','绣样'],families=['flat-stitch']),
+        ]
+        self.install_books(rows,aliases)
+        facts = {'level':1,'bundles':1,'include_kit':False,'families':['metal-thread','flat-stitch'],'min_left':0}
+        query = {'query':'看 针盒','at':self.at,'limit':5,'facts':facts}
+        before = self.desk.lookup({**query,'request':'sense-basis'},self.reader)
+        self.assertIn('平针',before['query']['effective'])
+        self.assertEqual({row['key'] for row in before['rows']},{'book-pan','book-ping'})
+        self.desk.stage({'batch':'withdraw-ping','rows':[{'key':'book-ping','revision':2,'withdraw':True}]})
+        self.desk.release({'expected':1,'batch':'withdraw-ping','at':self.at+10})
+        after = self.desk.lookup({**query,'request':'sense-basis-next','at':self.at+10},self.reader)
+        self.assertNotIn('平针',after['query']['effective'])
+        self.assertEqual({row['key'] for row in after['rows']},{'book-pan'})
+        self.assertEqual(after['versions'],dict(terms=2,index=2,policy=2,receipt=2))

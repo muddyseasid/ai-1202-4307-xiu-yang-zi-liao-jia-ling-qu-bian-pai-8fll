@@ -22,6 +22,13 @@ class SearchTerms:
     rewrites: tuple[Span, ...]
     carried: bool
     facts: dict
+    senses: tuple[tuple[str, ...], ...] = ()
+
+    def covered(self, overlap):
+        got = set(overlap)
+        if self.positive and set(self.positive) <= got:
+            return True
+        return any(set(sense) <= got for sense in self.senses if sense)
 
 
 from itertools import chain

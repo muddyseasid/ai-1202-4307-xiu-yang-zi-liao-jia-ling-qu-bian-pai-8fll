@@ -28,5 +28,8 @@
 | TRAP-50 | 两条召回路径分数级差过大 | 采用秩融合，缩放后排序一致 | `src/stitchcards/motif_postings/postings.py` | `tests/test_recall.py::TestRecall::test_rank_fusion_is_invariant_under_channel_scaling` |
 | TRAP-53 | 同批次其余请求有不同长度 | 按请求独立构造和裁决候选 | `src/stitchcards/reading_shelf/service.py` | `tests/test_receipt.py::TestReceipt::test_mixed_batch_matches_single_request` |
 | TRAP-54 | 词典更新时旧检索条目被复用 | 联动更新各阶段版本与输入指纹 | `src/stitchcards/packet_editions/service.py` | `tests/test_receipt.py::TestReceipt::test_revision_invalidates_every_stage_and_returns_from_new_process` |
+| TRAP-56 | 同一俗称多释义全展开或收得太紧 | 按释义预算展开，条件只支持一种释义时按该释义召回 | `src/stitchcards/needle_intent/rewrite.py`、`src/stitchcards/needle_intent/service.py` | `tests/test_query.py::TestQuery::test_conditions_pin_the_single_supported_sense` |
+| TRAP-57 | 候选预算截断挤掉完整对上简称的可领样册 | 完整覆盖查询词或完整释义的候选在截断时受保护 | `src/stitchcards/motif_postings/service.py`、`src/stitchcards/reading_shelf/present.py` | `tests/test_recall.py::TestRecall::test_budget_trim_protects_full_coverage_candidates` |
+| TRAP-58 | 样册停发后旧召回依据仍生效 | 释义支撑按当前目录重算，失效释义不再召回 | `src/stitchcards/needle_intent/service.py` | `tests/test_receipt.py::TestReceipt::test_withdrawal_invalidates_old_recall_basis` |
 
 变动的完整示例在 `sample_data/pattern-stock.json`。依次执行登记、发布、正常查询、线上事件、退化查询、增量发布及回滚，由 `demo` 在独立台账重放。

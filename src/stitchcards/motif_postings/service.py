@@ -1,6 +1,6 @@
 from functools import lru_cache
 from .contracts import Hit, Retrieval, visible_listing
-from .postings import Postings, domain_lane, rank_fuse
+from .postings import Postings, domain_lane, rank_fuse, trim_candidates
 from ..primitives import Problem, decode, stable
 
 
@@ -25,9 +25,14 @@ def retrieve(intent, edition, frame, live):
     exact = indexed.secondary(terms,visible)
     palette = domain_lane(indexed,intent,set(broad).union(exact))
     counts = {name:len(values) for name,values in zip(route_labels,(broad,exact,palette),strict=True)}
-    scores = rank_fuse(dict(zip(route_labels,(broad,exact,palette),strict=True)),max(16,frame.size*4))
+    budget = max(16,frame.size*4)
+    scores = rank_fuse(dict(zip(route_labels,(broad,exact,palette),strict=True)),budget)
+    ordered = sorted(scores,key=lambda ref:(-scores[ref][0],ref))
+    if len(ordered) > budget:
+        protected = {ref for ref in ordered if intent.covered(indexed.matched(ref,terms))}
+        ordered = trim_candidates(ordered,budget,protected)
     ledger = []
-    for ref in sorted(scores,key=lambda ref:(-scores[ref][0],ref)):
+    for ref in ordered:
         rating,evidence = scores[ref]
         entity = indexed.documents[ref]
         ledger.append(Hit(entity,rating,evidence,indexed.matched(ref,terms),labels[0]))
